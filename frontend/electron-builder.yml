@@ -1,0 +1,39 @@
+appId: com.voiceanalysis.app
+productName: Voice Analysis Platform
+directories:
+  buildResources: assets
+  output: build
+files:
+  - from: dist
+    to: .
+  - from: electron
+    to: .
+  - package.json
+
+win:
+  target:
+    - nsis
+    - portable
+  certificateFile: null
+  certificatePassword: null
+
+nsis:
+  oneClick: false
+  allowToChangeInstallationDirectory: true
+  createDesktopShortcut: true
+  createStartMenuShortcut: true
+
+portable:
+  artifactName: ${productName} Setup ${version}.${ext}
+
+mac:
+  target:
+    - dmg
+    - zip
+  category: public.app-category.productivity
+
+linux:
+  target:
+    - AppImage
+    - deb
+  category: Office
