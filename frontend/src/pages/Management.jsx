@@ -49,7 +49,7 @@ export default function Management() {
       link.setAttribute('download', `meeting-${meetingId}.pdf`)
       document.body.appendChild(link)
       link.click()
-      link.parentNode.removeChild(link)
+      link.parentChild.removeChild(link)
     } catch (error) {
       console.error('Error downloading PDF:', error)
     }
@@ -66,7 +66,7 @@ export default function Management() {
       link.setAttribute('download', `meeting-${meetingId}.mp3`)
       document.body.appendChild(link)
       link.click()
-      link.parentNode.removeChild(link)
+      link.parentChild.removeChild(link)
     } catch (error) {
       console.error('Error downloading MP3:', error)
     }

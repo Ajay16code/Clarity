@@ -6,20 +6,20 @@ import path from 'path'
 import { fileURLToPath } from 'url'
 import { v4 as uuidv4 } from 'uuid'
 import axios from 'axios'
-import ffmpeg from 'fluent-ffmpeg'
-import ffmpegStatic from 'ffmpeg-static'
 import jwt from 'jsonwebtoken'
 import { createClient } from '@supabase/supabase-js'
 import PDFDocument from 'pdfkit'
 import fs from 'fs'
+import ffmpeg from 'fluent-ffmpeg'
+import ffmpegStatic from 'ffmpeg-static'
 
 dotenv.config()
 
-// Configure ffmpeg binary (ffmpeg-static provides a bundled binary)
+// Configure ffmpeg path for MP3 conversion
 try {
   ffmpeg.setFfmpegPath(ffmpegStatic)
 } catch (err) {
-  console.warn('Could not set ffmpeg path:', err.message)
+  console.warn('ffmpeg-static path setup failed:', err.message)
 }
 
 const __filename = fileURLToPath(import.meta.url)
@@ -30,6 +30,8 @@ const app = express()
 // Middleware
 app.use(cors())
 app.use(express.json())
+// Serve local uploaded files when Supabase storage is unavailable
+app.use('/uploads', express.static(path.join(__dirname, 'uploads')))
 
 // Multer setup for file uploads
 const upload = multer({ storage: multer.memoryStorage() })
@@ -89,22 +91,25 @@ app.post('/auth/demo-login', async (req, res) => {
     })
 
     if (signInError) {
-      if (signInError.message.includes('Invalid login credentials') || signInError.message.includes('Email not confirmed')) {
+      const isAuthIssue = (signInError.message || '').includes('Invalid login credentials') || (signInError.message || '').includes('Email not confirmed')
+      if (isAuthIssue) {
         // Create demo account if it doesn't exist or needs confirmation
-        const { data: signUpData, error: signUpError } = await supabase.auth.signUpWithPassword({
+        const { data: signUpData, error: signUpError } = await supabase.auth.signUp({
           email: demoEmail,
           password: demoPassword,
         })
 
-        if (signUpError && !signUpError.message.includes('already exists')) {
+        if (signUpError && !(signUpError.message || '').includes('already exists')) {
           throw signUpError
         }
 
-        // Auto-confirm the email for demo account (using admin API)
+        // Auto-confirm the email for demo account (using admin API) — best effort
         try {
-          await supabase.auth.admin.updateUserById(signUpData?.user?.id || demoEmail, {
-            email_confirm: true,
-          })
+          if (signUpData?.user?.id) {
+            await supabase.auth.admin.updateUserById(signUpData.user.id, {
+              email_confirm: true,
+            })
+          }
         } catch (confirmError) {
           console.log('Could not auto-confirm email, trying direct sign-in...')
         }
@@ -150,48 +155,86 @@ app.post('/meetings/upload', verifyToken, upload.single('audio'), async (req, re
     }
 
     // Upload audio to Supabase Storage
-    // Preserve original file extension when possible
-    let ext = path.extname(audioFile.originalname) || ''
-    if (!ext) {
-      const mimeMap = {
-        'audio/webm': '.webm',
-        'audio/wav': '.wav',
-        'audio/mpeg': '.mp3',
-        'audio/mp3': '.mp3',
-        'audio/x-wav': '.wav',
-        'audio/ogg': '.ogg',
-      }
-      ext = mimeMap[audioFile.mimetype] || '.webm'
-    }
-    const filename = `${uuidv4()}-${Date.now()}${ext}`
+    const filename = `${uuidv4()}-${Date.now()}.webm`
     const { data, error: uploadError } = await supabase.storage
       .from('meeting-audios')
       .upload(filename, audioFile.buffer, {
         contentType: audioFile.mimetype,
       })
 
+    let publicUrlData = null
+
     if (uploadError) {
-      return res.status(500).json({ error: 'Failed to upload audio' })
+      console.error('Supabase storage.upload error:', uploadError)
+
+      // If the error indicates the bucket is missing or service unavailable,
+      // fall back to saving the file locally and serve it from /uploads.
+      const bucketNotFound = (uploadError.message || '').toLowerCase().includes('bucket not found') ||
+        (uploadError?.status === 404)
+
+      if (bucketNotFound) {
+        try {
+          const uploadsDir = path.join(__dirname, 'uploads')
+          if (!fs.existsSync(uploadsDir)) fs.mkdirSync(uploadsDir, { recursive: true })
+          const localPath = path.join(uploadsDir, filename)
+          fs.writeFileSync(localPath, audioFile.buffer)
+
+          // Publicly accessible URL for local file
+          const host = req.get('host') || `localhost:${process.env.PORT || 5000}`
+          const protocol = req.protocol || 'http'
+          publicUrlData = { publicUrl: `${protocol}://${host}/uploads/${filename}` }
+          console.log('Saved audio locally to', localPath)
+        } catch (fsErr) {
+          console.error('Local save fallback failed:', fsErr)
+          const msg = fsErr.message || 'Failed to save audio locally'
+          return res.status(500).json({ error: msg })
+        }
+      } else {
+        const msg = uploadError.message || 'Failed to upload audio to storage'
+        return res.status(500).json({ error: msg })
+      }
+    } else {
+      // Get public URL from Supabase only if upload succeeded
+      const { data: pu } = supabase.storage
+        .from('meeting-audios')
+        .getPublicUrl(filename)
+      publicUrlData = pu
     }
 
-    // Get public URL
-    const { data: publicUrlData } = supabase.storage
-      .from('meeting-audios')
-      .getPublicUrl(filename)
+    // Call Python AI service for speech-to-text and analysis.
+    // If the AI service is unavailable or returns an error (404 etc),
+    // we should not fail the upload — save the meeting with defaults so users can retry analysis later.
+    let transcript = ''
+    let analysis = {
+      overall_score: 0,
+      interest_level: 0,
+      confidence_level: 0,
+      trust_score: 0,
+      future_meeting_probability: 0,
+      sentiment: 'neutral',
+      risk_level: 'low',
+      key_insights: [],
+      red_flags: [],
+      final_recommendation: 'No recommendation available',
+    }
 
-    // Call Python AI service for speech-to-text and analysis
-    const transcriptionResponse = await axios.post('http://localhost:5001/transcribe', {
-      audio_url: publicUrlData.publicUrl,
-    })
+    try {
+      const transcriptionResponse = await axios.post('http://localhost:5001/transcribe', {
+        audio_url: publicUrlData.publicUrl,
+      })
+      transcript = transcriptionResponse.data.transcript || ''
 
-    const transcript = transcriptionResponse.data.transcript
-
-    // Call Python AI service for analysis
-    const analysisResponse = await axios.post('http://localhost:5001/analyze', {
-      transcript: transcript,
-    })
-
-    const analysis = analysisResponse.data
+      // Call analysis only if we have transcript
+      if (transcript) {
+        const analysisResponse = await axios.post('http://localhost:5001/analyze', {
+          transcript: transcript,
+        })
+        analysis = analysisResponse.data || analysis
+      }
+    } catch (aiErr) {
+      console.error('AI service error (transcribe/analyze):', aiErr?.response?.status || aiErr.message)
+      // keep defaults; we'll save the file and allow re-analysis later
+    }
 
     // Save to database
     const { data: meeting, error: dbError } = await supabase
@@ -215,7 +258,8 @@ app.post('/meetings/upload', verifyToken, upload.single('audio'), async (req, re
       .select()
 
     if (dbError) {
-      return res.status(500).json({ error: 'Failed to save meeting' })
+      console.error('Database save error:', dbError)
+      return res.status(500).json({ error: 'Failed to save meeting', details: dbError.message })
     }
 
     res.json({
@@ -263,7 +307,18 @@ app.get('/meetings/dashboard', verifyToken, async (req, res) => {
       .limit(100)
 
     if (error) {
-      return res.status(500).json({ error: 'Failed to fetch data' })
+      console.error('Supabase meetings fetch error:', error)
+      // Return empty dashboard data instead of failing so the UI can still load.
+      const emptyStats = {
+        totalMeetings: 0,
+        highInterest: 0,
+        mediumRisk: 0,
+        lowSuitability: 0,
+        sentiment: { positive: 0, neutral: 0, negative: 0 },
+        riskDistribution: { low: 0, medium: 0, high: 0 },
+        scoreDistribution: [0, 0, 0, 0, 0],
+      }
+      return res.json({ meetings: [], stats: emptyStats })
     }
 
     // Calculate stats
@@ -438,12 +493,13 @@ app.get('/meetings/:id/pdf', verifyToken, async (req, res) => {
   }
 })
 
-// Download meeting audio as MP3 (converts on-the-fly if needed)
+// Get meeting audio as MP3 (converts on-the-fly from WebM or remote audio)
 app.get('/meetings/:id/download-mp3', verifyToken, async (req, res) => {
   try {
     const userId = req.user.sub
     const meetingId = req.params.id
 
+    // Fetch meeting from database
     const { data: meeting, error } = await supabase
       .from('meetings')
       .select('*')
@@ -460,34 +516,67 @@ app.get('/meetings/:id/download-mp3', verifyToken, async (req, res) => {
       return res.status(404).json({ error: 'No audio available for this meeting' })
     }
 
-    // Stream the remote file
-    const resp = await axios.get(audioUrl, { responseType: 'stream' })
+    console.log(`Converting audio for meeting ${meetingId}: ${audioUrl}`)
 
-    // If file already mp3, just forward it
-    if (audioUrl.toLowerCase().endsWith('.mp3') || (meeting.audio_url_mime && meeting.audio_url_mime.includes('mpeg'))) {
-      res.setHeader('Content-Type', 'audio/mpeg')
-      res.setHeader('Content-Disposition', `attachment; filename="meeting-${meetingId}.mp3"`)
-      resp.data.pipe(res)
-      return
+    // Determine input source
+    let inputStream = null
+
+    // Check if local fallback file (served from /uploads)
+    if (audioUrl.includes('/uploads/')) {
+      const filename = path.basename(audioUrl)
+      const inputPath = path.join(__dirname, 'uploads', filename)
+      
+      if (!fs.existsSync(inputPath)) {
+        return res.status(404).json({ error: 'Local audio file not found' })
+      }
+      
+      console.log(`Converting local file: ${inputPath}`)
+      inputStream = fs.createReadStream(inputPath)
+    } else {
+      // Remote URL (Supabase public URL)
+      console.log(`Downloading remote audio: ${audioUrl}`)
+      try {
+        const response = await axios.get(audioUrl, { responseType: 'stream', timeout: 30000 })
+        inputStream = response.data
+      } catch (err) {
+        console.error(`Failed to fetch remote audio: ${err.message}`)
+        return res.status(500).json({ error: 'Failed to fetch audio file' })
+      }
     }
 
-    // Convert to mp3 on-the-fly using ffmpeg
+    // Set response headers for MP3 download
     res.setHeader('Content-Type', 'audio/mpeg')
     res.setHeader('Content-Disposition', `attachment; filename="meeting-${meetingId}.mp3"`)
 
-    ffmpeg(resp.data)
+    // Use ffmpeg to convert to MP3
+    ffmpeg(inputStream)
       .format('mp3')
-      .audioBitrate(128)
+      .audioBitrate('128k')
+      .on('start', (cmdline) => {
+        console.log('FFmpeg command started:', cmdline)
+      })
       .on('error', (err) => {
         console.error('FFmpeg conversion error:', err.message)
-        res.status(500).end('Conversion error')
+        if (!res.headersSent) {
+          res.status(500).end('Conversion failed')
+        } else {
+          res.end()
+        }
+      })
+      .on('end', () => {
+        console.log(`Successfully converted meeting ${meetingId} to MP3`)
       })
       .pipe(res, { end: true })
   } catch (err) {
-    console.error('Download MP3 error:', err.message)
-    res.status(500).json({ error: err.message })
+    console.error('download-mp3 endpoint error:', err.message)
+    if (!res.headersSent) {
+      res.status(500).json({ error: err.message })
+    }
   }
 })
+
+// (MP3 on-the-fly endpoint removed in revert-nonreq)
+
 
 // Start server with retry if port is in use
 const DEFAULT_PORT = parseInt(process.env.PORT, 10) || 5000

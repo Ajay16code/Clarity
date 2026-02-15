@@ -202,16 +202,16 @@ await apiClient.delete(`/meetings/${meetingId}`)
 
 ### Backend `.env`
 ```dotenv
-SUPABASE_URL=https://tnalrkyynubyhvuqzkuj.supabase.co
-SUPABASE_SERVICE_ROLE_KEY=sb_secret_aKpcEzG6QeVEqTJ1RfOzyA_6o3rJReo
-SUPABASE_JWT_SECRET=754a5a45-f210-4edf-87d6-33ba4cbdfa44
+SUPABASE_URL=your_supabase_url_here
+SUPABASE_SERVICE_ROLE_KEY=your_service_role_key_here
+SUPABASE_JWT_SECRET=your_jwt_secret_here
 PORT=5000
 ```
 **Status**: ✅ All variables present and valid
 
 ### AI Service `.env`
 ```dotenv
-GROQ_API_KEY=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
+GROQ_API_KEY=your_groq_api_key_here
 FLASK_ENV=development
 ```
 **Status**: ✅ GROQ_API_KEY configured, AI analysis enabled

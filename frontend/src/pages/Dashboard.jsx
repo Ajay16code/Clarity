@@ -9,7 +9,9 @@ export default function Dashboard() {
   const [meetings, setMeetings] = useState([])
   const [stats, setStats] = useState(null)
   const [loading, setLoading] = useState(true)
+  const [error, setError] = useState(null)
   const [activeTab, setActiveTab] = useState('overview')
+  const [attemptedDemoLogin, setAttemptedDemoLogin] = useState(false)
   const navigate = useNavigate()
 
   useEffect(() => {
@@ -17,6 +19,9 @@ export default function Dashboard() {
   }, [])
 
   const fetchDashboardData = async () => {
+    setLoading(true)
+    setError(null)
+
     try {
       const token = localStorage.getItem('access_token')
       if (!token) {
@@ -25,10 +30,30 @@ export default function Dashboard() {
       }
 
       const response = await apiClient.get('/meetings/dashboard')
-      setMeetings(response.data.meetings)
-      setStats(response.data.stats)
-    } catch (error) {
-      console.error('Error fetching dashboard:', error)
+      setMeetings(response.data.meetings || [])
+      setStats(response.data.stats || null)
+    } catch (err) {
+      console.error('Error fetching dashboard:', err)
+      const msg = err.response?.data?.error || err.message || 'Failed to load dashboard'
+      setError(msg)
+      setStats(null)
+
+      // If unauthenticated or no data, try demo login once to help development/testing
+      if (!attemptedDemoLogin) {
+        try {
+          setAttemptedDemoLogin(true)
+          const resp = await apiClient.post('/auth/demo-login')
+          const token = resp.data?.session?.access_token
+          if (token) {
+            localStorage.setItem('access_token', token)
+            // retry once
+            await fetchDashboardData()
+            return
+          }
+        } catch (loginErr) {
+          console.warn('Demo login attempt failed:', loginErr)
+        }
+      }
     } finally {
       setLoading(false)
     }
@@ -41,9 +66,22 @@ export default function Dashboard() {
       <div className="dashboard-container">
         <header className="dashboard-header">
           <h1>Meeting Analysis Dashboard</h1>
+          <div className="header-actions">
+            <button className="btn btn-primary" onClick={() => navigate('/upload')}>
+              + New Meeting
+            </button>
+            <button className="btn" onClick={() => navigate('/management')}>
+              Manage Meetings
+            </button>
+          </div>
         </header>
+
         <div className="dashboard-content">
-          <p className="error-state">Unable to load dashboard data. Please check your network or sign in again.</p>
+          {error ? (
+            <div className="alert alert-error">Error loading dashboard: {error}</div>
+          ) : (
+            <p className="empty-state">No dashboard data available.</p>
+          )}
         </div>
       </div>
     )
@@ -115,17 +153,11 @@ export default function Dashboard() {
                   <div key={meeting.id} className="meeting-item">
                     <div>
                       <h4>{meeting.title || 'Meeting'}</h4>
-                      <p className="meeting-date">
-                        {new Date(meeting.created_at).toLocaleDateString()}
-                      </p>
+                      <p className="meeting-date">{new Date(meeting.created_at).toLocaleDateString()}</p>
                     </div>
                     <div className="meeting-score">
-                      <div className={`score-badge ${meeting.risk_level}`}>
-                        {meeting.overall_score}/100
-                      </div>
-                      <p className={`recommendation ${meeting.final_recommendation?.toLowerCase()}`}>
-                        {meeting.final_recommendation}
-                      </p>
+                      <div className={`score-badge ${meeting.risk_level}`}>{meeting.overall_score}/100</div>
+                      <p className={`recommendation ${meeting.final_recommendation?.toLowerCase()}`}>{meeting.final_recommendation}</p>
                     </div>
                   </div>
                 ))}

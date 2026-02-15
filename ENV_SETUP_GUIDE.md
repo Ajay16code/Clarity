@@ -12,9 +12,9 @@ Location: `backend/.env`
 # Supabase Configuration
 # Get these from your Supabase project settings
 # https://app.supabase.com -> Project Settings -> API
-SUPABASE_URL=https://tnalrkyynubyhvuqzkuj.supabase.co
-SUPABASE_SERVICE_ROLE_KEY=sb_secret_aKpcEzG6QeVEqTJ1RfOzyA_6o3rJReo
-SUPABASE_JWT_SECRET=754a5a45-f210-4edf-87d6-33ba4cbdfa44
+SUPABASE_URL=your_supabase_url_here
+SUPABASE_SERVICE_ROLE_KEY=your_service_role_key_here
+SUPABASE_JWT_SECRET=your_jwt_secret_here
 
 # Server Port
 PORT=5000
@@ -42,7 +42,7 @@ Location: `ai-service/.env`
 ```dotenv
 # Groq API Configuration
 # Get your API key from https://console.groq.com
-GROQ_API_KEY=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
+GROQ_API_KEY=your_groq_api_key_here
 
 # Flask Environment
 FLASK_ENV=development
